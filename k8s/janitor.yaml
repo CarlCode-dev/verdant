@@ -1,0 +1,61 @@
+# Disk janitor: the one privileged piece. It runs a FIXED cleanup when the
+# remediator drops /var/lib/verdant/janitor/request, so the remediator never
+# needs rights to create pods (which would be root on the node).
+# Cleanup: truncate *.log in the /var/log/verdant spool, delete rotated logs,
+# vacuum the journal to 100 MB, prune container images no pod uses.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: verdant-janitor
+  namespace: verdant
+  labels:
+    app: verdant-janitor
+spec:
+  selector:
+    matchLabels:
+      app: verdant-janitor
+  template:
+    metadata:
+      labels:
+        app: verdant-janitor
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: janitor
+          image: busybox:1.37
+          securityContext:
+            privileged: true
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              D=/host/var/lib/verdant/janitor
+              mkdir -p "$D" /host/var/log/verdant && chmod 1777 "$D"
+              echo "janitor ready"
+              while true; do
+                if [ -f "$D/request" ]; then
+                  before=$(df -Pk /host | awk 'NR==2 {print $4}')
+                  chroot /host /bin/sh -c '
+                    find /var/log/verdant -type f -name "*.log" -exec truncate -s 0 {} + 2>/dev/null
+                    find /var/log -type f \( -name "*.gz" -o -name "*.[0-9]" \) -delete 2>/dev/null
+                    journalctl --vacuum-size=100M >/dev/null 2>&1
+                    k3s crictl rmi --prune >/dev/null 2>&1
+                    true'
+                  after=$(df -Pk /host | awk 'NR==2 {print $4}')
+                  echo "$(date -u +%FT%TZ) cleanup done, freed $(( (after - before) / 1024 )) MiB" | tee "$D/last-result"
+                  rm -f "$D/request"
+                fi
+                sleep 5
+              done
+          resources:
+            requests:
+              cpu: 5m
+              memory: 8Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: host
+              mountPath: /host
+      volumes:
+        - name: host
+          hostPath:
+            path: /

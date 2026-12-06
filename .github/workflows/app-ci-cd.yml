@@ -36,9 +36,12 @@ jobs:
           cache: pip
           cache-dependency-path: "**/requirements*.txt"
       - name: Install dependencies
-        run: pip install -r app/requirements-dev.txt
+        run: pip install -r app/requirements-dev.txt -r remediation/requirements-dev.txt
       - name: API tests
         working-directory: app
+        run: pytest -q
+      - name: Remediator tests
+        working-directory: remediation
         run: pytest -q
 
   lint-infra:
@@ -92,6 +95,13 @@ jobs:
   build:
     needs: [test, lint-infra, lint-monitoring]
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - image: verdant
+            context: app
+          - image: verdant-remediator
+            context: remediation
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -101,14 +111,14 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Build (and push on main) verdant:${{ github.sha }}
+      - name: Build (and push on main) ${{ matrix.image }}:${{ github.sha }}
         uses: docker/build-push-action@v6
         with:
-          context: app
+          context: ${{ matrix.context }}
           push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ env.IMAGE_PREFIX }}/verdant:${{ github.sha }}
-          cache-from: type=gha,scope=verdant
-          cache-to: type=gha,mode=max,scope=verdant
+          tags: ${{ env.IMAGE_PREFIX }}/${{ matrix.image }}:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
   deploy:
     needs: build

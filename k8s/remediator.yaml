@@ -1,0 +1,163 @@
+# Auto-remediator: receives Alertmanager webhooks and applies bounded fixes.
+# RBAC is the safety net under the code's own allowlist: it can only read and
+# patch the "verdant" Deployment (template, scale), list ReplicaSets and read pods.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: verdant-remediator
+  namespace: verdant
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: verdant-remediator
+  namespace: verdant
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    resourceNames: ["verdant"]
+    verbs: ["get", "patch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: verdant-remediator
+  namespace: verdant
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: verdant-remediator
+subjects:
+  - kind: ServiceAccount
+    name: verdant-remediator
+    namespace: verdant
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: verdant-remediator
+  namespace: verdant
+  labels:
+    app: verdant-remediator
+spec:
+  replicas: 1 # one instance owns the cooldowns and the incident outbox
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app: verdant-remediator
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: verdant-remediator
+    spec:
+      serviceAccountName: verdant-remediator
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: remediator
+          image: dignoscarlito/verdant-remediator
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: NAMESPACE
+              value: verdant
+            - name: INCIDENT_API_URL
+              value: http://verdant.verdant.svc:5000
+            - name: JANITOR_DIR
+              value: /janitor
+            - name: COOLDOWN_SECONDS
+              value: "600"
+            - name: MAX_REPLICAS
+              value: "3"
+            - name: API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: verdant-api-token
+                  key: token
+            - name: NOTIFY_WEBHOOK_URL # optional Slack/Discord webhook
+              valueFrom:
+                secretKeyRef:
+                  name: verdant-notify
+                  key: url
+                  optional: true
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 10m
+              memory: 48Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: janitor
+              mountPath: /janitor
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # The only node access the remediator has: drop a cleanup request file
+        # for the janitor DaemonSet (janitor.yaml).
+        - name: janitor
+          hostPath:
+            path: /var/lib/verdant/janitor
+            type: DirectoryOrCreate
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: verdant-remediator
+  namespace: verdant
+spec:
+  selector:
+    app: verdant-remediator
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+# Only Alertmanager (monitoring namespace) may call the webhook.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: verdant-remediator-ingress
+  namespace: verdant
+spec:
+  podSelector:
+    matchLabels:
+      app: verdant-remediator
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 8080

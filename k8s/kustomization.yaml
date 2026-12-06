@@ -5,9 +5,13 @@ resources:
   - pvc.yaml
   - deployment.yaml
   - service.yaml
+  - remediator.yaml
+  - janitor.yaml
 images:
   # Versioned, immutable tags only (never :latest) so `kubectl rollout undo`
   # always has a real previous image to return to. scripts/deploy.sh rewrites
-  # newTag to the git SHA being deployed.
+  # every newTag to the git SHA being deployed.
   - name: dignoscarlito/verdant
+    newTag: REPLACED_AT_DEPLOY
+  - name: dignoscarlito/verdant-remediator
     newTag: REPLACED_AT_DEPLOY
