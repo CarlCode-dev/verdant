@@ -1,0 +1,133 @@
+# promtool unit tests for the Verdant alert rules:
+#   python monitoring/extract.py && promtool test rules monitoring/tests/rules_test.yaml
+rule_files:
+  - ../build/verdant-rules.yaml
+
+evaluation_interval: 30s
+
+tests:
+  - name: crash-looping pod fires after 1m
+    interval: 30s
+    input_series:
+      - series: 'kube_pod_container_status_waiting_reason{namespace="verdant",pod="verdant-abc",container="verdant",reason="CrashLoopBackOff"}'
+        values: "1x10"
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: VerdantPodCrashLooping
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: VerdantPodCrashLooping
+        exp_alerts:
+          - exp_labels: {namespace: verdant, pod: verdant-abc, container: verdant, team: verdant, severity: critical, remediation: rollback-or-restart}
+            exp_annotations: {summary: "verdant-abc (verdant) is crash-looping"}
+
+  - name: three restarts in 10m also count as crash-looping
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="verdant",pod="verdant-abc",container="verdant",uid="u1"}'
+        values: "0 1 2 3 4 5 6"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: VerdantPodCrashLooping
+        exp_alerts:
+          - exp_labels: {namespace: verdant, pod: verdant-abc, container: verdant, team: verdant, severity: critical, remediation: rollback-or-restart}
+            exp_annotations: {summary: "verdant-abc (verdant) is crash-looping"}
+
+  - name: image pull failure fires bad-image
+    interval: 30s
+    input_series:
+      - series: 'kube_pod_container_status_waiting_reason{namespace="verdant",pod="verdant-new",container="verdant",reason="ImagePullBackOff"}'
+        values: "1x10"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: VerdantBadImage
+        exp_alerts:
+          - exp_labels: {namespace: verdant, pod: verdant-new, container: verdant, team: verdant, severity: critical, remediation: rollback}
+            exp_annotations: {summary: "verdant-new cannot pull its image (bad deploy)"}
+
+  - name: health failing when there is no healthy target
+    interval: 30s
+    input_series:
+      - series: 'up{namespace="verdant",service="verdant",pod="verdant-abc"}'
+        values: "0x10"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: VerdantHealthFailing
+        exp_alerts:
+          - exp_labels: {team: verdant, severity: critical, remediation: restart}
+            exp_annotations: {summary: Verdant API health check is failing}
+
+  - name: health failing when /health reports the database down
+    interval: 30s
+    input_series:
+      - series: 'up{namespace="verdant",service="verdant",pod="verdant-abc"}'
+        values: "1x10"
+      - series: 'verdant_health_ok{namespace="verdant",service="verdant",pod="verdant-abc"}'
+        values: "0x10"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: VerdantHealthFailing
+        exp_alerts:
+          - exp_labels: {team: verdant, severity: critical, remediation: restart}
+            exp_annotations: {summary: Verdant API health check is failing}
+
+  - name: healthy app raises nothing
+    interval: 30s
+    input_series:
+      - series: 'up{namespace="verdant",service="verdant",pod="verdant-abc"}'
+        values: "1x10"
+      - series: 'verdant_health_ok{namespace="verdant",service="verdant",pod="verdant-abc"}'
+        values: "1x10"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: VerdantHealthFailing
+        exp_alerts: []
+
+  - name: app container near its memory limit
+    interval: 30s
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="verdant",pod="verdant-abc",container="verdant"}'
+        values: "180000000x10"
+      - series: 'kube_pod_container_resource_limits{namespace="verdant",pod="verdant-abc",container="verdant",resource="memory",unit="byte"}'
+        values: "201326592x10"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: VerdantHighMemory
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: VerdantHighMemory
+        exp_alerts:
+          - exp_labels: {namespace: verdant, pod: verdant-abc, container: verdant, team: verdant, severity: warning, remediation: scale-up}
+            exp_annotations: {summary: "verdant-abc is above 80% of its memory limit"}
+
+  - name: root disk above 85%
+    interval: 30s
+    input_series:
+      - series: 'node_filesystem_avail_bytes{instance="node1",mountpoint="/",fstype="ext4"}'
+        values: "1x10"
+      - series: 'node_filesystem_size_bytes{instance="node1",mountpoint="/",fstype="ext4"}'
+        values: "10x10"
+      - series: 'node_filesystem_avail_bytes{instance="node1",mountpoint="/run",fstype="tmpfs"}'
+        values: "0x10"
+      - series: 'node_filesystem_size_bytes{instance="node1",mountpoint="/run",fstype="tmpfs"}'
+        values: "10x10"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: NodeDiskAlmostFull
+        exp_alerts:
+          - exp_labels: {instance: node1, mountpoint: /, team: verdant, severity: critical, remediation: clean-disk}
+            exp_annotations: {summary: "Root disk on node1 is 90% full"}
+
+  - name: node memory pressure only notifies
+    interval: 1m
+    input_series:
+      - series: 'node_memory_MemAvailable_bytes{instance="node1"}'
+        values: "50x10"
+      - series: 'node_memory_MemTotal_bytes{instance="node1"}'
+        values: "1000x10"
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: NodeMemoryHigh
+        exp_alerts:
+          - exp_labels: {instance: node1, team: verdant, severity: warning, remediation: notify}
+            exp_annotations: {summary: "Node memory above 92% on node1"}

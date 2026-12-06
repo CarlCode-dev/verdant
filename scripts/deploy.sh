@@ -32,6 +32,23 @@ if ! kubectl -n "$NS" get secret verdant-api-token >/dev/null 2>&1; then
     --from-literal=token="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)"
 fi
 
+# --- monitoring: kube-prometheus-stack through the k3s Helm controller ---
+# Applied first but not waited on: the app rollout does not depend on it.
+kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+if ! kubectl -n monitoring get secret grafana-admin >/dev/null 2>&1; then
+  log "creating Grafana admin secret"
+  kubectl -n monitoring create secret generic grafana-admin \
+    --from-literal=admin-user=admin \
+    --from-literal=admin-password="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)"
+fi
+render_helmchart() {
+  cat "$SRC/monitoring/helmchart.yaml"
+  echo "  valuesContent: |-"
+  sed 's/^/    /' "$SRC/monitoring/values.yaml"
+}
+render_helmchart | kubectl apply -f -
+kubectl apply -f "$SRC/monitoring/grafana-dashboard.yaml"
+
 # --- render manifests with this version's image tag ---
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

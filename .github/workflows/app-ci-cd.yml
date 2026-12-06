@@ -61,8 +61,36 @@ jobs:
       - name: shellcheck
         run: shellcheck scripts/*.sh
 
+  lint-monitoring:
+    runs-on: ubuntu-latest
+    env:
+      PROM_VERSION: "3.16.0"
+      AM_VERSION: "0.35.1"
+      KPS_VERSION: "94.5.0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install promtool and amtool
+        run: |
+          curl -fsSL "https://github.com/prometheus/prometheus/releases/download/v${PROM_VERSION}/prometheus-${PROM_VERSION}.linux-amd64.tar.gz" \
+            | tar -xz --strip-components=1 "prometheus-${PROM_VERSION}.linux-amd64/promtool"
+          curl -fsSL "https://github.com/prometheus/alertmanager/releases/download/v${AM_VERSION}/alertmanager-${AM_VERSION}.linux-amd64.tar.gz" \
+            | tar -xz --strip-components=1 "alertmanager-${AM_VERSION}.linux-amd64/amtool"
+      - name: Extract rules and Alertmanager config from values.yaml
+        run: pip install pyyaml && python monitoring/extract.py
+      - name: Check and unit-test alert rules
+        run: |
+          ./promtool check rules monitoring/build/verdant-rules.yaml
+          ./promtool test rules monitoring/tests/rules_test.yaml
+      - name: Check Alertmanager config
+        run: ./amtool check-config monitoring/build/alertmanager.yaml
+      - name: Render the chart with our values
+        run: |
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm template kps prometheus-community/kube-prometheus-stack --version "$KPS_VERSION" \
+            -n monitoring -f monitoring/values.yaml > /dev/null
+
   build:
-    needs: [test, lint-infra]
+    needs: [test, lint-infra, lint-monitoring]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
