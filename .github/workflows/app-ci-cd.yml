@@ -36,13 +36,18 @@ jobs:
           cache: pip
           cache-dependency-path: "**/requirements*.txt"
       - name: Install dependencies
-        run: pip install -r app/requirements-dev.txt -r remediation/requirements-dev.txt
+        run: pip install -r app/requirements-dev.txt -r remediation/requirements-dev.txt -r chaos/requirements.txt
       - name: API tests
         working-directory: app
         run: pytest -q
       - name: Remediator tests
         working-directory: remediation
         run: pytest -q
+      - name: Chaos suite (helper tests + Robot dry run; live run is chaos/run.sh)
+        working-directory: chaos
+        run: |
+          pytest -q
+          python -m robot --dryrun --output NONE --report NONE --log NONE verdant_chaos.robot
 
   lint-infra:
     runs-on: ubuntu-latest
