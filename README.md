@@ -1,5 +1,8 @@
 # Verdant
 
+[![App CI/CD](https://github.com/CarlCode-dev/verdant/actions/workflows/app-ci-cd.yml/badge.svg?branch=main)](https://github.com/CarlCode-dev/verdant/actions/workflows/app-ci-cd.yml)
+[![Dashboard CI](https://github.com/CarlCode-dev/verdant/actions/workflows/dashboard-ci.yml/badge.svg?branch=main)](https://github.com/CarlCode-dev/verdant/actions/workflows/dashboard-ci.yml)
+
 A self-hosted Kubernetes platform that does more than restart crashed pods: it ships every commit with automatic rollback, watches itself, fixes the problems that are safe to fix, writes down every fix in its own incident log, and proves all of that with chaos tests.
 
 Terraform provisions one AWS EC2 instance, cloud-init installs k3s and deploys a containerized Flask **Incident Logger API**, and everything after that is automated.
@@ -169,6 +172,8 @@ In GitHub → *Settings → Secrets and variables → Actions*:
 | `AWS_DEPLOY_ROLE_ARN` | `terraform output github_deploy_role_arn` (after apply) |
 
 Optional repository variable: `AWS_REGION` (default `us-east-1`).
+
+All of these are optional for CI itself: without them every test, lint and image build still runs, and the publish and deploy steps are skipped with a notice instead of failing.
 
 Push to `main` once so CI publishes images for that commit. On first boot, the node deploys the images tagged with the commit SHA that `git_ref` points to.
 
