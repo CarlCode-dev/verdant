@@ -1,0 +1,14 @@
+# SQLite lives on this volume so incidents survive pod restarts and redeploys.
+# k3s ships the local-path provisioner, so this is a directory on the node's
+# EBS root volume: it survives pods, not `terraform destroy`.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: verdant-data
+  namespace: verdant
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 1Gi

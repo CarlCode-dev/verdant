@@ -1,0 +1,15 @@
+# Copy to terraform.tfvars (git-ignored) and fill in.
+
+# Your public IP as /32. Find it with: curl -s https://checkip.amazonaws.com
+admin_cidr = "203.0.113.7/32"
+
+# Optional overrides
+# aws_region       = "us-east-1"
+# instance_type    = "t3.small"
+# key_name         = "verdant-key"
+# root_volume_size = 20
+# git_ref          = "main"
+# app_image_tag    = ""   # empty = the commit SHA of git_ref
+
+# Set false if your AWS account already has the GitHub OIDC provider.
+# create_github_oidc_provider = true

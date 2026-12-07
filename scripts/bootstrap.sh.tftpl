@@ -1,0 +1,56 @@
+#!/bin/bash
+# Verdant first-boot bootstrap (Terraform renders this into EC2 user_data).
+# Installs k3s, downloads this repo at a pinned ref, and runs scripts/deploy.sh.
+# Log: /var/log/verdant-bootstrap.log
+set -euo pipefail
+exec > >(tee -a /var/log/verdant-bootstrap.log) 2>&1
+
+REPO="${github_repository}"
+REF="${git_ref}"
+K3S_VERSION="${k3s_version}"
+IMAGE_TAG="${app_image_tag}"
+
+echo "[bootstrap] $(date -u +%FT%TZ) starting"
+
+# IMDSv2 only (the instance enforces http_tokens = required).
+IMDS_TOKEN=$(curl -fsS -X PUT http://169.254.169.254/latest/api/token \
+  -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+PUBLIC_IP=$(curl -fsS -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" \
+  http://169.254.169.254/latest/meta-data/public-ipv4 || true)
+
+# k3s without Traefik/ServiceLB: the app is exposed by NodePort, and every MB of
+# RAM on a 2 GB t3.small goes to the app and the monitoring stack instead.
+K3S_ARGS=(server --write-kubeconfig-mode 600 --disable traefik --disable servicelb)
+if [ -n "$PUBLIC_IP" ]; then K3S_ARGS+=(--tls-san "$PUBLIC_IP"); fi
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="$K3S_VERSION" sh -s - "$${K3S_ARGS[@]}"
+
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+for _ in $(seq 1 60); do
+  if kubectl get nodes 2>/dev/null | grep -q " Ready"; then break; fi
+  sleep 5
+done
+kubectl get nodes
+
+# Spool directory for app-side log files; the disk-cleanup remediation is
+# allowed to truncate it (see remediation/).
+mkdir -p /var/log/verdant
+
+# Resolve the ref to a commit SHA: images are tagged with the SHA CI built.
+SHA=$(curl -fsS -H "Accept: application/vnd.github.sha" \
+  "https://api.github.com/repos/$REPO/commits/$REF")
+if [ -z "$IMAGE_TAG" ]; then IMAGE_TAG="$SHA"; fi
+
+mkdir -p /opt/verdant/src
+curl -fsSL "https://codeload.github.com/$REPO/tar.gz/$SHA" \
+  | tar -xz --strip-components=1 -C /opt/verdant/src
+
+for attempt in 1 2 3; do
+  if bash /opt/verdant/src/scripts/deploy.sh "$IMAGE_TAG"; then
+    echo "[bootstrap] $(date -u +%FT%TZ) done, verdant:$IMAGE_TAG deployed"
+    exit 0
+  fi
+  echo "[bootstrap] deploy attempt $attempt failed, retrying in 30s"
+  sleep 30
+done
+echo "[bootstrap] deploy failed; see kubectl -n verdant get pods"
+exit 1

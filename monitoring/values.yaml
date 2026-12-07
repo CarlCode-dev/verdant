@@ -1,0 +1,203 @@
+# kube-prometheus-stack values, sized for ONE 2 GB t3.small that also runs
+# k3s and the app. scripts/deploy.sh embeds this file in monitoring/helmchart.yaml
+# (k3s's built-in Helm controller installs it; no helm CLI on the node).
+#
+# What is trimmed and why:
+#   - control-plane scrapes (etcd, scheduler, controller-manager, kube-proxy):
+#     k3s runs them inside one process and does not expose them separately
+#   - API-server SLO/burn-rate recording rules: the heaviest rules, not needed here
+#   - admission webhooks: an extra Job and TLS secrets for a single-user cluster
+#   - retention 2 days / 2 GB, scrape every 30 s
+
+crds:
+  enabled: true
+
+defaultRules:
+  create: true
+  rules:
+    etcd: false
+    kubeControllerManager: false
+    kubeSchedulerAlerting: false
+    kubeSchedulerRecording: false
+    kubeProxy: false
+    windows: false
+    kubeApiserverAvailability: false
+    kubeApiserverBurnrate: false
+    kubeApiserverHistogram: false
+    kubeApiserverSlos: false
+
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+kubeEtcd:
+  enabled: false
+
+prometheusOperator:
+  admissionWebhooks:
+    enabled: false
+  tls:
+    enabled: false
+  resources:
+    requests: {cpu: 20m, memory: 48Mi}
+    limits: {memory: 128Mi}
+
+prometheus:
+  prometheusSpec:
+    scrapeInterval: 30s
+    evaluationInterval: 30s
+    retention: 2d
+    retentionSize: 2GB
+    # pick up monitors/rules outside this Helm release too
+    serviceMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {memory: 640Mi}
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: local-path
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 4Gi
+  additionalServiceMonitors:
+    - name: verdant
+      selector:
+        matchLabels:
+          app: verdant
+      namespaceSelector:
+        matchNames: [verdant]
+      endpoints:
+        - port: http
+          path: /metrics
+          interval: 15s
+
+alertmanager:
+  alertmanagerSpec:
+    retention: 72h
+    resources:
+      requests: {cpu: 10m, memory: 32Mi}
+      limits: {memory: 64Mi}
+  config:
+    global:
+      resolve_timeout: 5m
+    route:
+      receiver: "null"
+      group_by: [alertname, namespace]
+      routes:
+        # Verdant's own alerts go to the remediator, one alert per notification,
+        # and "resolved" is sent too so the remediator can close the incident.
+        - receiver: verdant-remediator
+          matchers: ['team="verdant"']
+          group_by: ["..."]
+          group_wait: 10s
+          group_interval: 30s
+          repeat_interval: 30m
+        - receiver: "null"
+          matchers: ['alertname="Watchdog"']
+    receivers:
+      - name: "null"
+      - name: verdant-remediator
+        webhook_configs:
+          - url: http://verdant-remediator.verdant.svc:8080/alerts
+            send_resolved: true
+
+additionalPrometheusRulesMap:
+  verdant:
+    groups:
+      - name: verdant.remediation
+        rules:
+          - alert: VerdantPodCrashLooping
+            expr: |
+              max by (namespace, pod, container) (
+                kube_pod_container_status_waiting_reason{namespace="verdant", reason="CrashLoopBackOff"}
+              ) == 1
+              or
+              max by (namespace, pod, container) (
+                increase(kube_pod_container_status_restarts_total{namespace="verdant"}[10m])
+              ) >= 3
+            for: 1m
+            labels: {team: verdant, severity: critical, remediation: rollback-or-restart}
+            annotations:
+              summary: "{{ $labels.pod }} ({{ $labels.container }}) is crash-looping"
+
+          - alert: VerdantBadImage
+            expr: |
+              max by (namespace, pod, container) (
+                kube_pod_container_status_waiting_reason{namespace="verdant", reason=~"ErrImagePull|ImagePullBackOff|InvalidImageName"}
+              ) == 1
+            for: 1m
+            labels: {team: verdant, severity: critical, remediation: rollback}
+            annotations:
+              summary: "{{ $labels.pod }} cannot pull its image (bad deploy)"
+
+          - alert: VerdantHealthFailing
+            # no healthy scrape target (no ready pods / app down) or /health reports the DB unreachable
+            expr: |
+              (sum(up{namespace="verdant", service="verdant"} == 1) or vector(0)) == 0
+              or
+              min(verdant_health_ok{namespace="verdant"}) == 0
+            for: 1m
+            labels: {team: verdant, severity: critical, remediation: restart}
+            annotations:
+              summary: Verdant API health check is failing
+
+          - alert: VerdantHighMemory
+            expr: |
+              max by (namespace, pod, container) (
+                container_memory_working_set_bytes{namespace="verdant", container="verdant"}
+                / on (namespace, pod, container)
+                kube_pod_container_resource_limits{namespace="verdant", container="verdant", resource="memory"}
+              ) > 0.8
+            for: 2m
+            labels: {team: verdant, severity: warning, remediation: scale-up}
+            annotations:
+              summary: "{{ $labels.pod }} is above 80% of its memory limit"
+
+          - alert: NodeDiskAlmostFull
+            expr: |
+              max by (instance, mountpoint) (
+                1 - node_filesystem_avail_bytes{mountpoint="/", fstype!~"tmpfs|overlay"}
+                  / node_filesystem_size_bytes{mountpoint="/", fstype!~"tmpfs|overlay"}
+              ) > 0.85
+            for: 1m
+            labels: {team: verdant, severity: critical, remediation: clean-disk}
+            annotations:
+              summary: "Root disk on {{ $labels.instance }} is {{ $value | humanizePercentage }} full"
+
+          - alert: NodeMemoryHigh
+            # node-wide memory pressure: no automatic action (could evict the wrong thing)
+            expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) > 0.92
+            for: 5m
+            labels: {team: verdant, severity: warning, remediation: notify}
+            annotations:
+              summary: "Node memory above 92% on {{ $labels.instance }}"
+
+grafana:
+  admin:
+    existingSecret: grafana-admin # created on the node by scripts/deploy.sh
+    userKey: admin-user
+    passwordKey: admin-password
+  persistence:
+    enabled: false
+  resources:
+    requests: {cpu: 25m, memory: 96Mi}
+    limits: {memory: 192Mi}
+  sidecar:
+    resources:
+      requests: {cpu: 5m, memory: 32Mi}
+      limits: {memory: 64Mi}
+
+kube-state-metrics:
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 64Mi}
+
+prometheus-node-exporter:
+  resources:
+    requests: {cpu: 10m, memory: 24Mi}
+    limits: {memory: 48Mi}
