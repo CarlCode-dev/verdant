@@ -1,0 +1,14 @@
+# Installed by k3s's built-in Helm controller (helm.cattle.io), so the node
+# needs no helm CLI. scripts/deploy.sh appends monitoring/values.yaml as
+# spec.valuesContent before applying this.
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: kube-prometheus-stack
+  namespace: kube-system
+spec:
+  repo: https://prometheus-community.github.io/helm-charts
+  chart: kube-prometheus-stack
+  version: 94.5.0
+  targetNamespace: monitoring
+  createNamespace: true

@@ -1,0 +1,10 @@
+# Scripts run on Linux (cloud-init renders scripts/*.tftpl from the local
+# working copy), so keep LF line endings even on Windows checkouts.
+*.sh     text eol=lf
+*.tftpl  text eol=lf
+*.tf     text eol=lf
+*.py     text eol=lf
+*.yaml   text eol=lf
+*.yml    text eol=lf
+*.robot  text eol=lf
+Dockerfile text eol=lf

@@ -1,0 +1,81 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: verdant
+  namespace: verdant
+  labels:
+    app: verdant
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5 # keep old ReplicaSets so `rollout undo` has somewhere to go
+  selector:
+    matchLabels:
+      app: verdant
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0 # the old pod keeps serving until the new one is ready
+  template:
+    metadata:
+      labels:
+        app: verdant
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: verdant
+          # The tag is set by kustomization.yaml (CI rewrites it to the git SHA).
+          image: dignoscarlito/verdant
+          ports:
+            - name: http
+              containerPort: 5000
+          env:
+            - name: DATABASE_PATH
+              value: /data/incidents.db
+            - name: API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: verdant-api-token
+                  key: token
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 192Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: verdant-data
+        - name: tmp
+          emptyDir: {}
